@@ -1,0 +1,910 @@
+================================================================================
+VERBA — REMAINING BACKEND SPECIFICATION, FIXES & INTEGRATION GUIDE
+Source blueprints: architecture.md (v1.0) & markdown.md (v0.2)
+Status: Frontend UI & client-side reference logic are implemented in React/Vite.
+        100% of production backend, DB, storage, workers, deployment & tests
+        listed below remain to be built and connected.
+================================================================================
+
+TABLE OF CONTENTS
+  0. Executive Summary (Done vs. Remaining)
+  1. Blueprint Conflicts & Bugs to Fix BEFORE Coding
+  2. Section A — Repository & Infrastructure Setup
+  3. Section B — Supabase Schema, pgvector, Indexes, Storage & Fixed RLS
+  4. Section C — FastAPI Backend Structure & Complete API Contract
+  5. Section D — Upload Confirmation & Safe URL Source Acquisition
+  6. Section E — Asynchronous Celery Engine & Reliability Rules
+  7. Section F — Media Preparation, Whisper Transcription & Analysis
+  8. Section G — Natural Clipping Engine (Short <58s & Extended <4:55)
+  9. Section H — PDF Brain (Full 8-Step Logic System & File Tree)
+ 10. Section I — Audio Brain (Full 8-Step Logic System & File Tree)
+ 11. Section J — Chatbot Semantic + Keyword Retrieval
+ 12. Section K — Failure Recovery, Deployment Checklist & E2E Tests
+ 13. Section L — MVP 2 Roadmap (Steps 1-8)
+ 14. Section M — Global Acceptance Standard (Part 11)
+ 15. Section N — Frontend-to-Backend Wiring Checklist
+
+================================================================================
+0. EXECUTIVE SUMMARY — DONE VS. REMAINING
+================================================================================
+
+ALREADY IMPLEMENTED IN THIS REPO (FRONTEND PREVIEW):
+  - Landing page, Sign In / Sign Up UI, Dashboard, Video Upload / URL Submit,
+    My Videos history (filter, search, sort, pagination, active-delete guard),
+    Progress view (5 shared prep stages + per-output status + cancel + retry),
+    Results view (1-Min & 5-Min interactive cut preview + JSON export, A4 PDF
+    preview + inline diagrams + HTML download + Print-to-PDF, Audio player via
+    Web Speech API + SSML pacing viewer + .txt/.xml script exports, transcript-
+    grounded Q&A with timestamp highlights), Settings (profile, preferences,
+    monthly usage bars, Free vs Pro comparison), Help / Privacy / Terms pages.
+  - Client-side reference implementations mirroring backend logic:
+      src/lib/pipelines.ts  -> deterministic SSML formatter, 8-step PDF/Audio
+                               brain trace metadata, keyword/bigram Q&A fallback,
+                               printable HTML PDF generator.
+      src/lib/apiClient.ts  -> typed drop-in REST client matching every FastAPI
+                               endpoint in Section C below.
+  - Currently uses localStorage persistence and simulated pipeline progression.
+
+REMAINING TO BUILD (100% BACKEND & PRODUCTION INFRASTRUCTURE):
+  - Supabase project (PostgreSQL + pgvector + Auth + Private Storage + RLS)
+  - FastAPI service (Render Web Service) with JWKS JWT verification
+  - Celery workers + Render Key Value (Redis broker)
+  - FFprobe / FFmpeg media pipeline + Whisper transcription + OpenRouter LLM
+  - Natural clipping engine (sentence-boundary accurate MP4 cuts + crossfades)
+  - PDF Brain (8 Python modules + 5 Jinja2 templates + Playwright Chromium)
+  - Audio Brain (8 Python modules + SSML + TTS adapter + EBU R128 MP3 output)
+  - Chatbot pgvector indexing + hybrid semantic/keyword retrieval endpoint
+  - Failure recovery, monitoring, automated tests, Vercel/Render deployment
+  - MVP 2 enhancements (byte-range downloads, voice/rhythm, visual_events, etc.)
+
+================================================================================
+1. BLUEPRINT CONFLICTS & BUGS TO FIX BEFORE CODING
+================================================================================
+
+Review of v0.2 vs v1.0 revealed 10 concrete issues that MUST be resolved before
+writing backend migrations or services:
+
+[FIX 1] Missing user_id on child tables breaks RLS policies
+  Blueprint v1.0 Part 4.2 says "All SELECT, INSERT, UPDATE, and DELETE policies
+  must verify auth.uid() = user_id", but output_tasks, transcripts,
+  transcript_segments, video_analysis, and transcript_chunks do NOT have a
+  user_id column.
+  FIX: Either add user_id UUID NOT NULL REFERENCES auth.users(id) to those
+  tables OR write EXISTS subquery policies joining back to videos/jobs.
+  Recommended: Add user_id only where needed OR use EXISTS subqueries (shown
+  explicitly in Section B below) so ownership never drifts out of sync.
+
+[FIX 2] Missing ON DELETE CASCADE causes DELETE /videos/{id} to fail
+  Tables reference videos(id), jobs(id), and transcripts(id) without
+  ON DELETE CASCADE.
+  FIX: Add ON DELETE CASCADE to all child foreign keys (except usage_records,
+  which should use ON DELETE SET NULL on job_id to preserve billing history).
+
+[FIX 3] Missing profiles auto-creation trigger
+  Supabase creates rows in auth.users, not public.profiles.
+  FIX: Add a PostgreSQL AFTER INSERT trigger on auth.users to insert the
+  matching profiles row with default plan='free'.
+
+[FIX 4] videos.status default mismatch
+  Part 4.1 sets videos.status DEFAULT 'pending', while Part 5.2 upload-url
+  creates rows with status='awaiting_upload' and confirm sets status='ready'.
+  FIX: Change videos.status CHECK constraint to allow:
+    ('awaiting_upload', 'ready', 'processing', 'failed', 'deleted')
+  and default to 'awaiting_upload' for direct uploads.
+
+[FIX 5] output_tasks status mismatch
+  Part 4.1 defaults output_tasks.status to 'pending', while Part 1.3 specifies
+  UI states: waiting, processing, completed, partially_completed, failed.
+  FIX: Standardize output_tasks.status CHECK to:
+    ('waiting', 'processing', 'completed', 'partially_completed', 'failed', 'cancelled')
+  and default to 'waiting'. Add unique constraint (job_id, output_type).
+
+[FIX 6] FFmpeg clipping command bug (cannot mix -c copy with xfade/acrossfade)
+  Blueprint Step 9 shows:
+    ffmpeg -ss {start} -to {end} -i {source} -c copy segment_{n}.mp4
+    ffmpeg -f concat -safe 0 -i segments.txt -af acrossfade -vf xfade ...
+  BUG: -c copy cuts only on keyframes (breaking sentence-boundary precision),
+  and FFmpeg concat demuxer does NOT support xfade/acrossfade directly — those
+  filters require separate inputs + filter_complex + re-encoding.
+  FIX: Re-encode each trimmed segment accurately (libx264 + aac, uniform fps,
+  resolution, and sample rate), then join via filter_complex with offset-based
+  xfade and acrossfade (see Section G).
+
+[FIX 7] Missing jobs.preferences and jobs.title columns in Part 4.1
+  Part 8.2/8.11 reads job.preferences.audio_tone, and UI needs a video title,
+  pdf_domain preference, and cancellation flag, but jobs table lacks them.
+  FIX: Add title TEXT, preferences JSONB NOT NULL DEFAULT '{"audio_tone":"teacher","pdf_domain":"auto"}'::jsonb,
+  and cancelled_at TIMESTAMPTZ to jobs table.
+
+[FIX 8] Missing Playwright Chromium & system fonts in worker Docker image
+  Playwright's Python package alone does NOT include Chromium or font packs.
+  Also wait_until="networkidle" can hang on offline HTML files or remote fonts.
+  FIX: Install ffmpeg, chromium deps, `playwright install chromium`, and local
+  fonts in backend/Dockerfile; render with wait_until="load" + explicit timeout.
+
+[FIX 9] Audio tone scope mismatch (v1.0 MVP 1 vs UI)
+  Part 8.2 says MVP 1 always uses 'teacher' and maps unknown values to
+  'teacher', while the frontend lets users pick teacher / explainer / summarizer.
+  FIX: Keep tone_resolver.py supporting all three configs now (teacher default,
+  explainer and summarizer ready) with validated enum values.
+
+[FIX 10] Frontend framework alignment (Vite React SPA vs Next.js 14)
+  The blueprint mentions Next.js 14 on Vercel, while this workspace is a Vite +
+  React 19 + TypeScript + Tailwind v4 SPA.
+  FIX: You do NOT need to rewrite the frontend in Next.js. Deploy dist/ directly
+  as a static SPA on Vercel/Cloudflare/Cloud Run with SPA rewrite rules
+  (/* -> /index.html), pointing VITE_API_BASE_URL to the FastAPI Render URL.
+  (If SSR/SEO landing pages are later required, wrap only marketing routes.)
+
+================================================================================
+2. SECTION A — REPOSITORY & INFRASTRUCTURE SETUP
+================================================================================
+
+Target monorepo / folder layout (keep current frontend files intact at root or
+move cleanly into frontend/ only when separating repos):
+
+  backend/
+    pyproject.toml
+    requirements.txt
+    Dockerfile                # python:3.11-slim + ffmpeg + ffprobe + playwright chromium
+    .env.example
+    app/
+      __init__.py
+      main.py                 # FastAPI app, CORS, exception handlers, /health
+      api/
+        v1/
+          __init__.py         # Aggregates v1 routers
+          videos.py           # upload-url, confirm, delete
+          jobs.py             # create, list, detail, cancel
+          outputs.py          # list outputs w/ signed URLs, retry single output
+          chat.py             # grounded Q&A
+          account.py          # GET /account/usage, PATCH /account/preferences
+      core/
+        config.py             # Pydantic Settings; fail loudly if required env missing
+        auth.py               # JWKS JWT verifier (RS256/ES256 cache + 401 handler)
+        database.py           # Async SQLAlchemy engine + session factory (asyncpg)
+        supabase_client.py    # Service-role Storage & metadata client (workers/API only)
+        exceptions.py         # Structured {code, message} error classes
+        logging.py            # JSON structured logging w/ request_id & job_id
+        limits.py             # Plan limits (max size, duration, concurrency, retention)
+      models/
+        db.py                 # SQLAlchemy ORM models matching Section B
+        schemas.py            # Pydantic v2 request/response DTOs
+      services/
+        upload_service.py
+        source_acquisition.py
+        media_inspector.py
+        audio_extractor.py
+        transcription.py
+        transcript_analyser.py
+        analysis_prompts.py
+        clipping/
+          boundary_detector.py
+          segment_scorer.py
+          segment_selector.py
+          clip_assembler.py
+        pdf/
+          pipeline.py
+          classifier.py
+          content_selector.py
+          section_planner.py
+          script_writer.py
+          screenshot_picker.py
+          html_assembler.py
+          renderer.py
+          validator.py
+        audio/
+          pipeline.py
+          tone_resolver.py
+          content_selector.py
+          narrative_planner.py
+          script_writer.py
+          ssml_formatter.py
+          tts_synthesizer.py
+          audio_processor.py
+          validator.py
+        chatbot_indexer.py
+        chatbot_retriever.py
+        chatbot_responder.py
+        llm_client.py         # OpenRouter wrapper w/ retries, timeouts, token counting
+        embedding_client.py   # Embedding API wrapper (1536-dim consistent model)
+      templates/
+        pdf/
+          academic_lecture.html.j2
+          technical_tutorial.html.j2
+          business_presentation.html.j2
+          scientific_explanation.html.j2
+          general.html.j2
+      workers/
+        celery_app.py         # Broker config, queues, task routes, visibility timeout
+        base_task.py          # Idempotency, DB status sync, retries, /tmp cleanup
+        pipeline_tasks.py     # Stages 1-5 + Stage 7 finalization + cleanup_video_task
+        output_tasks.py       # Stages 6a-6e
+    migrations/
+      001_initial_schema.sql
+      002_rls_and_storage.sql
+      003_mvp2_extensions.sql
+    tests/
+      conftest.py
+      test_health.py
+      test_auth_isolation.py
+      test_upload_flow.py
+      test_jobs_api.py
+      test_clipping.py
+      test_pdf_brain.py
+      test_audio_brain.py
+      test_chatbot.py
+      test_failure_recovery.py
+  infrastructure/
+    docker-compose.yml        # api + worker + redis (local dev)
+    render.yaml               # Render Web Service + Worker + Key Value blueprint
+
+BACKEND .env.example (DO NOT commit secrets):
+  ENVIRONMENT=development
+  ALLOWED_ORIGINS=http://localhost:3000,http://localhost:5173
+  SUPABASE_URL=
+  SUPABASE_ANON_KEY=
+  SUPABASE_SERVICE_ROLE_KEY=    # SERVER/WORKER ONLY — NEVER expose to frontend
+  SUPABASE_JWKS_URL=            # ${SUPABASE_URL}/auth/v1/.well-known/jwks.json
+  DATABASE_URL=                 # postgresql+asyncpg://...
+  SYNC_DATABASE_URL=            # postgresql+psycopg://... (for Celery sync workers)
+  REDIS_URL=redis://localhost:6379/0
+  OPENROUTER_API_KEY=
+  LLM_MODEL_STANDARD=
+  LLM_MODEL_WRITER=
+  EMBEDDING_MODEL=              # Must output 1536 dims to match VECTOR(1536)
+  EMBEDDING_API_KEY=
+  WHISPER_PROVIDER=api          # api | local
+  WHISPER_API_KEY=
+  TTS_PROVIDER=                 # elevenlabs | openai | google | azure
+  TTS_API_KEY=
+  TTS_VOICE_ID=
+  ALLOWED_URL_DOMAINS=youtube.com,youtu.be,vimeo.com,loom.com
+  MAX_UPLOAD_BYTES=2147483648   # 2 GB
+  MAX_VIDEO_DURATION_SECS=7200  # 2 hours
+  SIGNED_URL_EXPIRY_SECS=900    # 15 min
+  TMP_DIR=/tmp/verba
+
+FRONTEND .env.example (safe public keys only):
+  VITE_API_BASE_URL=http://localhost:8000
+  VITE_SUPABASE_URL=
+  VITE_SUPABASE_ANON_KEY=
+
+================================================================================
+3. SECTION B — SUPABASE SCHEMA, PGVECTOR, INDEXES, STORAGE & FIXED RLS
+================================================================================
+
+Step 1: Enable extensions
+  CREATE EXTENSION IF NOT EXISTS pgcrypto;
+  CREATE EXTENSION IF NOT EXISTS vector;
+
+Step 2: Core tables (fixed per Section 1)
+
+  CREATE TABLE public.profiles (
+    id                 UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
+    display_name       TEXT,
+    plan               TEXT NOT NULL DEFAULT 'free' CHECK (plan IN ('free', 'pro')),
+    default_pdf_domain TEXT NOT NULL DEFAULT 'auto',
+    default_audio_tone TEXT NOT NULL DEFAULT 'teacher',
+    retention_days     INT NOT NULL DEFAULT 30,
+    created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at         TIMESTAMPTZ NOT NULL DEFAULT now()
+  );
+
+  -- Auto-create profile row when user signs up via Supabase Auth
+  CREATE OR REPLACE FUNCTION public.handle_new_user()
+  RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+  BEGIN
+    INSERT INTO public.profiles (id, display_name)
+    VALUES (
+      NEW.id,
+      COALESCE(NEW.raw_user_meta_data->>'full_name', split_part(NEW.email, '@', 1))
+    )
+    ON CONFLICT (id) DO NOTHING;
+    RETURN NEW;
+  END;
+  $$;
+
+  DROP TRIGGER IF EXISTS on_auth_user_created ON auth.users;
+  CREATE TRIGGER on_auth_user_created
+    AFTER INSERT ON auth.users
+    FOR EACH ROW EXECUTE FUNCTION public.handle_new_user();
+
+  CREATE TABLE public.videos (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id         UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+    source_type     TEXT NOT NULL CHECK (source_type IN ('upload', 'url')),
+    original_url    TEXT,
+    storage_path    TEXT,
+    content_hash    TEXT,
+    filename        TEXT,
+    file_size_bytes BIGINT,
+    duration_secs   FLOAT,
+    mime_type       TEXT,
+    status          TEXT NOT NULL DEFAULT 'awaiting_upload' CHECK (status IN (
+                      'awaiting_upload', 'ready', 'processing', 'failed', 'deleted'
+                    )),
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+  );
+
+  CREATE TABLE public.jobs (
+    id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id       UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+    video_id      UUID NOT NULL REFERENCES public.videos(id) ON DELETE CASCADE,
+    title         TEXT NOT NULL,
+    status        TEXT NOT NULL DEFAULT 'pending' CHECK (status IN (
+                    'pending', 'validating', 'queued', 'processing',
+                    'completed', 'partially_completed', 'failed', 'cancelled'
+                  )),
+    stage         TEXT,
+    progress_pct  INT NOT NULL DEFAULT 0 CHECK (progress_pct BETWEEN 0 AND 100),
+    preferences   JSONB NOT NULL DEFAULT '{"audio_tone":"teacher","pdf_domain":"auto"}'::jsonb,
+    error_message TEXT,
+    cancelled_at  TIMESTAMPTZ,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+  );
+
+  CREATE TABLE public.output_tasks (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    job_id          UUID NOT NULL REFERENCES public.jobs(id) ON DELETE CASCADE,
+    output_type     TEXT NOT NULL CHECK (output_type IN (
+                      'short_video', 'extended_video', 'pdf', 'audio', 'chatbot'
+                    )),
+    status          TEXT NOT NULL DEFAULT 'waiting' CHECK (status IN (
+                      'waiting', 'processing', 'completed', 'partially_completed',
+                      'failed', 'cancelled'
+                    )),
+    progress_pct    INT NOT NULL DEFAULT 0 CHECK (progress_pct BETWEEN 0 AND 100),
+    storage_path    TEXT,
+    file_size_bytes BIGINT,
+    duration_secs   FLOAT,
+    metadata        JSONB DEFAULT '{}'::jsonb,   -- pdf domain, audio tone, step trace
+    retry_count     INT NOT NULL DEFAULT 0,
+    max_retries     INT NOT NULL DEFAULT 3,
+    idempotency_key TEXT UNIQUE,                 -- '{job_id}:{output_type}'
+    error_message   TEXT,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (job_id, output_type)
+  );
+
+  CREATE TABLE public.transcripts (
+    id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    video_id   UUID NOT NULL REFERENCES public.videos(id) ON DELETE CASCADE,
+    full_text  TEXT NOT NULL,
+    language   TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (video_id)
+  );
+
+  CREATE TABLE public.transcript_segments (
+    id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    transcript_id UUID NOT NULL REFERENCES public.transcripts(id) ON DELETE CASCADE,
+    segment_index INT NOT NULL,
+    text          TEXT NOT NULL,
+    start_time    FLOAT NOT NULL,
+    end_time      FLOAT NOT NULL,
+    speaker_label TEXT,
+    confidence    FLOAT,
+    -- MVP 2 voice/rhythm fields (nullable in MVP 1):
+    speech_rate_wpm    FLOAT,
+    vocal_energy_rms   FLOAT,
+    pause_frequency    FLOAT,
+    avg_pause_secs     FLOAT,
+    has_pitch_emphasis BOOLEAN DEFAULT false
+  );
+
+  CREATE TABLE public.video_analysis (
+    id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    video_id       UUID NOT NULL REFERENCES public.videos(id) ON DELETE CASCADE,
+    content_hash   TEXT,
+    chapters       JSONB,  -- [{title, start_time, end_time, summary}]
+    topics         JSONB,  -- [{label, importance_score, timestamps[]}]
+    key_points     JSONB,  -- [{text, start_time, end_time, type, importance_score}]
+    speaker_map    JSONB,  -- [{label, segments[]}]
+    redundancy_map JSONB,  -- [{segment_id, reason}]
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (video_id)
+  );
+
+  CREATE TABLE public.transcript_chunks (
+    id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    video_id   UUID NOT NULL REFERENCES public.videos(id) ON DELETE CASCADE,
+    chunk_text TEXT NOT NULL,
+    start_time FLOAT,
+    end_time   FLOAT,
+    tsv        TSVECTOR GENERATED ALWAYS AS (to_tsvector('english', chunk_text)) STORED,
+    embedding  VECTOR(1536)
+  );
+
+  CREATE TABLE public.usage_records (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id         UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+    job_id          UUID REFERENCES public.jobs(id) ON DELETE SET NULL,
+    output_type     TEXT,
+    processing_secs FLOAT,
+    llm_tokens_in   INT DEFAULT 0,   -- MVP 2
+    llm_tokens_out  INT DEFAULT 0,   -- MVP 2
+    tts_char_count  INT DEFAULT 0,   -- MVP 2
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+  );
+
+  -- MVP 2 table for visual scene understanding
+  CREATE TABLE public.visual_events (
+    id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    video_id    UUID NOT NULL REFERENCES public.videos(id) ON DELETE CASCADE,
+    timestamp   FLOAT NOT NULL,
+    event_type  TEXT NOT NULL CHECK (event_type IN (
+                  'slide', 'diagram', 'code_on_screen', 'demonstration', 'scene_change'
+                )),
+    confidence  FLOAT NOT NULL CHECK (confidence BETWEEN 0 AND 1),
+    frame_path  TEXT,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+  );
+
+Step 3: Required indexes
+  CREATE INDEX idx_videos_user_id ON public.videos(user_id);
+  CREATE INDEX idx_videos_content_hash ON public.videos(content_hash);
+  CREATE INDEX idx_jobs_user_id_created ON public.jobs(user_id, created_at DESC);
+  CREATE INDEX idx_jobs_status ON public.jobs(status);
+  CREATE INDEX idx_output_tasks_job_id ON public.output_tasks(job_id);
+  CREATE INDEX idx_transcript_segments_tx ON public.transcript_segments(transcript_id, segment_index);
+  CREATE INDEX idx_transcript_chunks_video ON public.transcript_chunks(video_id);
+  CREATE INDEX idx_transcript_chunks_tsv ON public.transcript_chunks USING gin(tsv);
+  CREATE INDEX idx_transcript_chunks_emb ON public.transcript_chunks
+    USING ivfflat (embedding vector_cosine_ops) WITH (lists = 100);
+  CREATE INDEX idx_usage_records_user_month ON public.usage_records(user_id, created_at DESC);
+  CREATE INDEX idx_visual_events_video_ts ON public.visual_events(video_id, timestamp);
+
+Step 4: Enable RLS & write fixed ownership policies
+  ALTER TABLE public.profiles            ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE public.videos              ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE public.jobs                ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE public.output_tasks        ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE public.transcripts         ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE public.transcript_segments ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE public.video_analysis      ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE public.transcript_chunks   ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE public.usage_records       ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE public.visual_events       ENABLE ROW LEVEL SECURITY;
+
+  -- Direct user_id ownership tables:
+  CREATE POLICY profiles_self ON public.profiles
+    FOR ALL USING (auth.uid() = id) WITH CHECK (auth.uid() = id);
+  CREATE POLICY videos_owner ON public.videos
+    FOR ALL USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
+  CREATE POLICY jobs_owner ON public.jobs
+    FOR ALL USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
+  CREATE POLICY usage_owner_select ON public.usage_records
+    FOR SELECT USING (auth.uid() = user_id);
+
+  -- Child tables verified via EXISTS subquery:
+  CREATE POLICY output_tasks_owner_select ON public.output_tasks
+    FOR SELECT USING (EXISTS (
+      SELECT 1 FROM public.jobs j WHERE j.id = output_tasks.job_id AND j.user_id = auth.uid()
+    ));
+  CREATE POLICY transcripts_owner_select ON public.transcripts
+    FOR SELECT USING (EXISTS (
+      SELECT 1 FROM public.videos v WHERE v.id = transcripts.video_id AND v.user_id = auth.uid()
+    ));
+  CREATE POLICY transcript_segments_owner_select ON public.transcript_segments
+    FOR SELECT USING (EXISTS (
+      SELECT 1 FROM public.transcripts t
+      JOIN public.videos v ON v.id = t.video_id
+      WHERE t.id = transcript_segments.transcript_id AND v.user_id = auth.uid()
+    ));
+  CREATE POLICY video_analysis_owner_select ON public.video_analysis
+    FOR SELECT USING (EXISTS (
+      SELECT 1 FROM public.videos v WHERE v.id = video_analysis.video_id AND v.user_id = auth.uid()
+    ));
+  CREATE POLICY transcript_chunks_owner_select ON public.transcript_chunks
+    FOR SELECT USING (EXISTS (
+      SELECT 1 FROM public.videos v WHERE v.id = transcript_chunks.video_id AND v.user_id = auth.uid()
+    ));
+  CREATE POLICY visual_events_owner_select ON public.visual_events
+    FOR SELECT USING (EXISTS (
+      SELECT 1 FROM public.videos v WHERE v.id = visual_events.video_id AND v.user_id = auth.uid()
+    ));
+
+  Note: Mutations on worker-owned tables (output_tasks, transcripts, segments,
+  analysis, chunks, usage_records, visual_events) are performed exclusively by
+  backend workers using SUPABASE_SERVICE_ROLE_KEY (never exposed to browser).
+
+Step 5: Supabase Storage Buckets (ALL PRIVATE)
+  - videos      path: {user_id}/{video_id}/{filename}
+  - outputs     path: {user_id}/{job_id}/{output_type}/{filename}
+  - thumbnails  path: {user_id}/{job_id}/frames/{section_n}.jpg
+  Rule: Public read MUST be disabled. Access strictly via 15-minute signed URLs.
+
+================================================================================
+4. SECTION C — FASTAPI BACKEND STRUCTURE & COMPLETE API CONTRACT
+================================================================================
+
+AUTH DEPENDENCY (core/auth.py):
+  - Extract Bearer token from Authorization header.
+  - Verify JWT signature, exp, aud against SUPABASE_JWKS_URL (cache JWKS 1 hr).
+  - Return authenticated user_id (str UUID). Raise HTTP 401 if invalid/missing.
+
+ERROR RESPONSE FORMAT (core/exceptions.py):
+  { "code": "ERROR_CODE", "message": "Plain English explanation" }
+  - Unauthenticated -> HTTP 401
+  - Resource missing OR belongs to another user -> HTTP 404 (NEVER 403)
+  - Validation failure -> HTTP 422
+  - Active job blocks delete / invalid state transition -> HTTP 409
+  - Plan limit exceeded -> HTTP 429
+
+ENDPOINTS:
+  1. GET    /health                                (public) -> {status:"ok"}
+  2. POST   /api/v1/videos/upload-url              -> {video_id, upload_url, expires_at}
+  3. POST   /api/v1/videos/{video_id}/confirm      -> {video_id, status:"ready", file_size_bytes}
+  4. DELETE /api/v1/videos/{video_id}              -> 202 {status:"deletion_queued"}
+                                                      (409 if active job exists)
+  5. POST   /api/v1/jobs                           -> 201 {job_id, status:"pending"}
+     Supports both uploaded video_id AND url source submissions.
+     Creates jobs row + one output_tasks row per true output only.
+     Dispatches Stage 1 Celery task and returns immediately.
+  6. GET    /api/v1/jobs?page=1&limit=20&status=&sort=created_at_desc
+                                                   -> {items, page, limit, total}
+  7. GET    /api/v1/jobs/{job_id}                  -> Full job + outputs[] status
+  8. POST   /api/v1/jobs/{job_id}/cancel           -> 200 {status:"cancelled"}
+  9. GET    /api/v1/jobs/{job_id}/outputs          -> List outputs w/ 15-min signed URLs
+                                                      (NEVER expose raw storage_path)
+ 10. POST   /api/v1/jobs/{job_id}/outputs/{output_id}/retry
+                                                   -> 202 {output_id, status:"waiting", retry_count}
+                                                      (409 if not failed or retry_count >= max)
+ 11. POST   /api/v1/jobs/{job_id}/chat             -> {answer, grounded, source_timestamps[]}
+                                                      (409 if chatbot task != completed)
+ 12. GET    /api/v1/account/usage                  -> Monthly minutes, storage, plan limits
+ 13. PATCH  /api/v1/account/preferences            -> Update display_name, default_pdf_domain,
+                                                      default_audio_tone, retention_days
+
+AUTOMATED API TEST MATRIX (every endpoint):
+  - No token / expired token -> 401
+  - User B requesting User A's resource -> 404
+  - Malformed body / disallowed MIME / oversized file -> 422
+
+================================================================================
+5. SECTION D — UPLOAD CONFIRMATION & SAFE URL SOURCE ACQUISITION
+================================================================================
+
+upload_service.py:
+  1. create_upload_session(user_id, filename, file_size_bytes, mime_type):
+     - Enforce MIME allowlist: video/mp4, video/quicktime, video/webm, video/x-matroska.
+     - Enforce filename sanitization (strip path traversal, keep safe extension).
+     - Enforce file size limit (MAX_UPLOAD_BYTES = 2 GB) and user storage limit.
+     - Insert videos row with status='awaiting_upload'.
+     - Generate Supabase signed upload URL for videos/{user_id}/{video_id}/{safe_name}.
+  2. confirm_upload(user_id, video_id):
+     - Verify ownership and status='awaiting_upload'.
+     - Query Supabase Storage object metadata API independently (never trust browser).
+     - Confirm object exists and actual byte size == declared file_size_bytes (tolerance 0).
+     - Update videos.status = 'ready'.
+
+source_acquisition.py (RUNS STRICTLY IN CELERY STAGE 2, NEVER IN HTTP HANDLER):
+  1. Validate URL scheme is https:// only (block file://, localhost, private IPs / SSRF).
+  2. Enforce conservative ALLOWED_URL_DOMAINS allowlist.
+  3. Check accessibility and verify platform permits download before fetching.
+  4. Stream to /tmp/verba/{job_id}/source.mp4 with max byte cap and timeout (300s).
+  5. Upload verified video to private Supabase bucket `videos/{user_id}/{video_id}/`.
+
+================================================================================
+6. SECTION E — ASYNCHRONOUS CELERY ENGINE & RELIABILITY RULES
+================================================================================
+
+PIPELINE DAG:
+  Stage 1: input_validation_task     (60s)  -> status: validating
+  Stage 2: source_acquisition_task   (300s) -> skip if source_type == 'upload'
+  Stage 3: audio_extraction_task     (300s) -> FFprobe + FFmpeg 16kHz mono WAV
+  Stage 4: transcription_task        (1800s)-> Whisper -> transcripts + segments
+  Stage 5: transcript_analysis_task  (300s) -> 2000-tok chunks -> video_analysis
+
+  [Fan out via Celery chord() for SELECTED outputs ONLY:]
+  Stage 6a: short_video_task         (600s) -> Clipping engine (<58s)
+  Stage 6b: extended_video_task      (900s) -> Clipping engine (<295s)
+  Stage 6c: pdf_generation_task      (600s) -> 8-step PDF Brain
+  Stage 6d: audio_generation_task    (600s) -> 8-step Audio Brain
+  Stage 6e: chatbot_indexing_task    (300s) -> 300-tok chunks + pgvector embeddings
+
+  Callback:
+  Stage 7: finalization_task                -> Compute parent job status:
+                                               all completed     -> completed
+                                               some ok + some fail -> partially_completed
+                                               all failed        -> failed
+                                               clean /tmp/verba/{job_id}/
+
+BASE TASK (workers/base_task.py):
+  - Idempotency check: query output_tasks/jobs status in PostgreSQL before run.
+    If status == 'completed' or 'cancelled', return immediately.
+  - Duplicate protection: idempotency_key = f"{job_id}:{output_type}".
+  - Retries: max_retries=3, exponential backoff: 60s, 300s, 900s.
+  - Soft/hard time limits enforced from timeout table above.
+  - Independent failure: failing output task updates ONLY its own row; other
+    tasks in the chord keep running cleanly (use Celery errback / catch so chord
+    callback still executes even if one task fails!).
+  - Cleanup: wrap execution in try/finally deleting /tmp/verba/{job_id}/{task_id}/.
+  - Cancellation check: check jobs.cancelled_at before heavy stages & uploads.
+
+CRITICAL CELERY CHORD NOTE:
+  By default in Celery, if one chord task raises an unhandled exception, the
+  chord callback may receive ChordError and skip finalization. Catch expected
+  exceptions INSIDE each output task after retries are exhausted, mark its DB
+  row as 'failed', and return {"output_type": ..., "status": "failed"} so
+  finalization_task ALWAYS runs and sets status='partially_completed'.
+
+================================================================================
+7. SECTION F — MEDIA PREPARATION, WHISPER & TRANSCRIPT ANALYSIS
+================================================================================
+
+media_inspector.py:
+  ffprobe -v quiet -print_format json -show_streams -show_format {file}
+  - Extracts duration, codec, resolution, fps, audio stream presence, file size.
+  - Raises UnsupportedMediaError if no audio track or duration > MAX_VIDEO_DURATION_SECS.
+
+audio_extractor.py:
+  ffmpeg -y -i {input} -vn -acodec pcm_s16le -ar 16000 -ac 1 {output}.wav
+  - 16kHz mono PCM WAV required by Whisper.
+  - If WAV exceeds Whisper API 25 MB upload limit, split into 10-minute chunks
+    with 1s overlap and offset segment timestamps during merge.
+
+transcription.py:
+  - Calls Whisper API or local faster-whisper.
+  - Persists full_text + language in transcripts table.
+  - Persists ordered segments [{text, start_time, end_time, speaker_label, confidence}]
+    in transcript_segments table.
+
+transcript_analyser.py & analysis_prompts.py:
+  - Splits transcript into overlapping ~2,000-token chunks (200-token overlap).
+  - LLM extracts per-chunk: local topics, key_points (type, importance 0..1),
+    examples, definitions, redundant passages.
+  - Deterministic merge: deduplicates topics, resolves overlap timestamps, builds
+    contiguous chapter ranges covering 0..duration_secs.
+  - Stores chapters, topics, key_points, speaker_map, redundancy_map in video_analysis.
+
+================================================================================
+8. SECTION G — NATURAL CLIPPING ENGINE (SHORT <58s & EXTENDED <4:55)
+================================================================================
+
+Files:
+  boundary_detector.py  -> Detects complete sentence/clause endings via punctuation,
+                           Whisper word gaps (>=0.35s), and transcript confidence.
+  segment_scorer.py     -> Joins transcript_segments with video_analysis.key_points;
+                           applies redundancy penalty (0.1x); MVP 2 adds vocal energy
+                           & pitch emphasis without suppressing quiet key points.
+  segment_selector.py   -> LLM selects semantically important narrative arcs;
+                           deterministic validator strictly enforces:
+                           1. Only start/end on confirmed sentence boundaries.
+                           2. Chronological order matching original video.
+                           3. Opening + >=1 body section + conclusion coverage.
+                           4. Short <= 58.0s | Extended <= 295.0s.
+  clip_assembler.py     -> FIXED FFmpeg command (frame-accurate re-encode + fades):
+                           Step 1: For each clip (re-encode to uniform spec):
+                             ffmpeg -y -ss {start} -to {end} -i {source} \
+                               -c:v libx264 -preset fast -crf 22 -r 30 \
+                               -c:a aac -ar 48000 -ac 2 -b:a 128k \
+                               -movflags +faststart seg_{n}.mp4
+                           Step 2: Chain xfade (video) + acrossfade (audio) with
+                             d=0.3s computed from cumulative clip durations minus
+                             0.3s * index.
+                           Step 3: Verify output with FFprobe (audio+video streams,
+                             duration <= limit, size > 0).
+
+================================================================================
+9. SECTION H — PDF BRAIN (FULL 8-STEP LOGIC SYSTEM)
+================================================================================
+
+Modules in backend/app/services/pdf/:
+  1. classifier.py        Input: chapters + topics + first 500 tokens.
+                          Closed list: academic_lecture | technical_tutorial |
+                          business_presentation | scientific_explanation | general.
+                          Returns domain_label + template_config.
+  2. content_selector.py  Groups segments by chapter. Scores via key_points
+                          (base 0.2). Multiplies redundancy_map hits by 0.1.
+                          Selects segments covering all chapter key points + max 2
+                          bonus high-scoring segments. NEVER invents segment IDs.
+  3. section_planner.py   Maps chapters to template sections. Sets section_type,
+                          needs_screenshot (bool), formatting_hints (code/formula/
+                          list/definition box).
+  4. script_writer.py     LLM rewrites ONLY selected transcript segments into
+                          structured document prose. Preserves exact terminology,
+                          definitions, examples. Strictly no outside facts.
+  5. screenshot_picker.py For sections where needs_screenshot=true:
+                          ffmpeg -ss {s} -to {e} -i {video} -vf fps=0.5 -q:v 2 ...
+                          Scores brightness variance (high = slides/diagrams/text),
+                          discards black frames, picks best frame per section.
+  6. html_assembler.py    Pure Jinja2 injection (zero content logic) into one of:
+                          academic_lecture.html.j2, technical_tutorial.html.j2,
+                          business_presentation.html.j2,
+                          scientific_explanation.html.j2, general.html.j2.
+  7. renderer.py          Playwright headless Chromium -> A4 PDF:
+                          margin top/bottom 20mm, left/right 15mm,
+                          print_background=True, wait_until="load" (timeout 60s).
+  8. validator.py         Checks: exists, size > 0, opens cleanly via pypdf/fitz,
+                          page_count >= 1, size <= max output limit.
+                          Raises PDFValidationError on failure.
+  pipeline.py             Orchestrates 1->8, uploads to `outputs` bucket, updates
+                          output_tasks row (storage_path, file_size_bytes, metadata).
+
+================================================================================
+10. SECTION I — AUDIO BRAIN (FULL 8-STEP LOGIC SYSTEM)
+================================================================================
+
+Modules in backend/app/services/audio/:
+  1. tone_resolver.py     Maps preference -> tone_config:
+                          teacher (default, full depth, medium rate),
+                          explainer (medium depth, medium-fast rate),
+                          summarizer (minimal depth, fast rate).
+  2. content_selector.py  Audio-specific rules (separate from PDF): prioritizes
+                          narrative flow and first-listen clarity. Preserves
+                          speaker's examples/analogies at full & medium depth even
+                          with moderate score. Marks chapter transition points.
+  3. narrative_planner.py Builds spoken 3-part arc:
+                          Opening (hook + learning promise)
+                          Body (1 per chapter w/ spoken transition, no headings)
+                          Closing (restatement of highest-scoring key points)
+  4. script_writer.py     LLM writes active-voice spoken prose (contractions OK,
+                          no passive voice, no bullets/headings/lists, transcript-
+                          only). Followed by boundary-smoothing pass across joins.
+  5. ssml_formatter.py    DETERMINISTIC (no LLM):
+                          - <break time="600ms"/> between narrative sections
+                          - <break time="300ms"/> after sentence periods
+                          - <emphasis level="moderate"> around key concept terms
+                          - <break time="200ms"/> around technical words > 15 chars
+                          - <prosody rate="medium|medium-fast|fast">
+  6. tts_synthesizer.py   Provider-agnostic adapter selected via TTS_PROVIDER env.
+                          Writes raw audio to /tmp/verba/{job_id}/audio_raw.wav.
+  7. audio_processor.py   Sequential FFmpeg chain:
+                          a) EBU R128 loudness:
+                             ffmpeg -i raw.wav -af loudnorm=I=-16:TP=-1.5:LRA=11 norm.wav
+                          b) Trim leading/trailing silence:
+                             ffmpeg -i norm.wav -af silenceremove=start_periods=1:start_silence=0.5:start_threshold=-50dB,areverse,silenceremove=start_periods=1:start_silence=0.5:start_threshold=-50dB,areverse trim.wav
+                          c) Encode 192kbps stereo MP3:
+                             ffmpeg -i trim.wav -codec:a libmp3lame -b:a 192k final.mp3
+  8. validator.py         Checks: exists, size > 0, duration > 10s, duration <= max,
+                          FFprobe valid audio stream. Raises AudioValidationError.
+  pipeline.py             Orchestrates 1->8, uploads MP3 to `outputs` bucket,
+                          updates output_tasks (storage_path, file_size_bytes,
+                          duration_secs, metadata).
+
+================================================================================
+11. SECTION J — CHATBOT SEMANTIC + KEYWORD RETRIEVAL
+================================================================================
+
+chatbot_indexer.py (Stage 6e):
+  - Chunk transcript_segments into overlapping ~300-token chunks keeping start/end.
+  - Embed via consistent 1536-dim embedding model.
+  - Store in transcript_chunks (video_id, chunk_text, start_time, end_time, embedding).
+
+chatbot_retriever.py:
+  1. Embed user question using same embedding model.
+  2. Top 5 semantic matches via pgvector cosine distance:
+       SELECT id, chunk_text, start_time, end_time,
+              1 - (embedding <=> $1::vector) AS score
+       FROM public.transcript_chunks
+       WHERE video_id = $2
+       ORDER BY embedding <=> $1::vector
+       LIMIT 5;
+  3. Up to 3 keyword fallback matches using PostgreSQL full-text search on tsv.
+  4. Deduplicate & rank combined context window.
+
+chatbot_responder.py:
+  - Strict grounding system prompt: answer ONLY from provided transcript excerpts,
+    cite timestamps, NEVER use general knowledge, explicitly state "That was not
+    covered in this video" when excerpts do not answer the question.
+
+================================================================================
+12. SECTION K — FAILURE RECOVERY, DEPLOYMENT & E2E TESTS
+================================================================================
+
+FAILURE RECOVERY MATRIX:
+  - Worker crash mid-task     -> Redis visibility timeout re-queues; idempotency
+                                 skips already-completed work.
+  - Whisper API timeout       -> 3 retries (60s/300s/900s); marks failed only
+                                 after final retry exhausts.
+  - PDF Brain failure         -> Only PDF output_tasks row marked failed; video,
+                                 audio, chatbot finish; job = partially_completed.
+  - Missing upload confirm    -> videos.status stays awaiting_upload; POST /jobs
+                                 rejects with HTTP 409.
+  - TTS provider error        -> Audio task retries independently; others intact.
+  - Single output retry       -> POST /jobs/{id}/outputs/{oid}/retry resets ONLY
+                                 that task and updates job on completion.
+
+DEPLOYMENT CHECKLIST:
+  1. Supabase: create project, enable email + Google OAuth, create 3 private
+     buckets (videos, outputs, thumbnails), run migrations 001 & 002, verify RLS.
+  2. Render Key Value: provision Redis-compatible instance, grab internal REDIS_URL.
+  3. Render Web Service: deploy FastAPI (gunicorn/uvicorn), set env vars.
+  4. Render Background Worker: deploy Celery worker using Dockerfile containing
+     FFmpeg, FFprobe, and Playwright Chromium; set concurrency + REDIS_URL.
+  5. Frontend host (Vercel or Cloud Run): build Vite dist/, set VITE_API_BASE_URL,
+     VITE_SUPABASE_URL, VITE_SUPABASE_ANON_KEY, add SPA fallback /* -> /index.html.
+  6. Configure CORS ALLOWED_ORIGINS on FastAPI to match production frontend URL.
+
+10-STEP END-TO-END ACCEPTANCE TEST:
+  1. Register User A and User B.
+  2. User A uploads video, picks all 5 outputs, submits.
+  3. Assert job_id returned in < 1 second.
+  4. Poll GET /jobs/{id} every 5s until status == 'completed'.
+  5. Fetch /jobs/{id}/outputs; assert all 5 return valid 15-min signed URLs.
+  6. Open PDF -> confirm video-grounded text, screenshots, >= 1 page.
+  7. Play Audio -> confirm coherent spoken recap, > 10s, normalized MP3.
+  8. Ask Chatbot 1 grounded question (cited timestamp) + 1 off-topic question
+     ("not covered" response).
+  9. User B requests User A's job_id -> assert HTTP 404 (and 0 rows via RLS).
+ 10. Submit concurrent jobs from User A and User B -> both complete cleanly.
+
+================================================================================
+13. SECTION L — MVP 2 ROADMAP (STEPS 1-8, NO REWRITE OF MVP 1)
+================================================================================
+
+  1. Parallel Byte-Range Downloading: HEAD check for Accept-Ranges: bytes, split
+     into N=4 byte ranges, verify lengths, concatenate, FFprobe validate.
+  2. Voice & Rhythm Analysis: populate speech_rate_wpm, vocal_energy_rms,
+     pause_frequency, avg_pause_secs, has_pitch_emphasis; combine with semantic
+     importance in segment_scorer.py (never drop quiet conceptual explanations).
+  3. Multi-Candidate Clip Optimisation: evaluate multiple combinations for
+     narrative continuity, redundancy penalty, opening/conclusion strength.
+  4. Visual Scene Understanding: sample 1 fps via FFmpeg, classify slides,
+     diagrams, code, demos, scene changes -> store in visual_events table.
+  5. Chapter & Speaker Tracking: fuse topic shifts + visual scene changes; link
+     visual demos to transcript segments.
+  6. Advanced PDF Templates: add `interview` & `documentary` templates; boost
+     diagram frames to prominent placement; multi-column tutorial layout.
+  7. Queue Separation & Caching: `heavy` queue (transcription, encoding) vs
+     `standard` queue (LLM, PDF, chatbot); cache video_analysis by content_hash;
+     dedicated Render workers per queue + queue depth dashboard.
+  8. Cost Management & Lifecycle: record llm_tokens_in/out & tts_char_count in
+     usage_records; tiered model routing (small LLM for classify/plan, large for
+     script writing); delete temp files after 24h & outputs after 90d for free
+     tier; return pre-submit cost/time estimates.
+
+================================================================================
+14. SECTION M — GLOBAL ACCEPTANCE STANDARD (PART 11)
+================================================================================
+
+Every backend step is INCOMPLETE until it documents and passes:
+  1. Purpose & user problem solved
+  2. Files/modules created or modified
+  3. Function contracts (inputs, outputs, responsibilities)
+  4. Database migration SQL
+  5. API endpoints added/changed
+  6. Error handling (exceptions, HTTP codes, structured logs)
+  7. Security checks (JWT auth, ownership, input validation, RLS)
+  8. Automated tests & pass conditions
+  9. End-to-end integration verification (never isolated dead code)
+
+Security baseline:
+  - JWT checked before any DB/storage access
+  - Ownership checked on every read/write; 404 on cross-user access
+  - Signed URLs (15 min) for all private Storage access
+  - SUPABASE_SERVICE_ROLE_KEY strictly inside backend/workers
+  - Supabase RLS active as final enforcement layer
+
+================================================================================
+15. SECTION N — FRONTEND-TO-BACKEND WIRING CHECKLIST
+================================================================================
+
+This frontend already includes src/lib/apiClient.ts matching Section C.
+When the backend is deployed, replace local preview state in src/App.tsx:
+
+  1. AuthView.tsx    -> wire Supabase Auth (@supabase/supabase-js) email + Google
+                        OAuth; pass session.access_token to apiClient.
+  2. SubmitView.tsx  -> call apiClient.requestUploadUrl() -> PUT file directly to
+                        signed upload_url -> call apiClient.confirmUpload() ->
+                        call apiClient.createJob().
+  3. Polling loop    -> replace simulated window.setInterval ticks in App.tsx with
+                        apiClient.getJob(jobId) every 5s while status is active.
+  4. HistoryView.tsx -> load paginated rows via apiClient.listJobs().
+  5. JobDetailView   -> wire Retry button to apiClient.retryOutput(), Cancel button
+                        to apiClient.cancelJob().
+  6. ResultsView.tsx -> fetch signed URLs via apiClient.getJobOutputs(); bind real
+                        MP4 <video src>, PDF viewer/download, MP3 <audio src>, and
+                        wire Ask Questions to apiClient.askQuestion().
+  7. AccountView.tsx -> hydrate usage from GET /api/v1/account/usage and persist
+                        settings via PATCH /api/v1/account/preferences.
+  8. Remove seedData.ts / localStorage job persistence once live API is active.
+
+================================================================================
+END OF REMAINING BACKEND SPECIFICATION
+================================================================================

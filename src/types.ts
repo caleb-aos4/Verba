@@ -203,4 +203,7 @@ export type AppView =
   | 'jobs'
   | 'job_detail'
   | 'job_results'
-  | 'account';
+  | 'account'
+  | 'help'
+  | 'privacy'
+  | 'terms';

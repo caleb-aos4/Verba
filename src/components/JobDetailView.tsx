@@ -4,10 +4,13 @@ import {
   ArrowRight,
   ChevronDown,
   ChevronUp,
+  Lock,
   RotateCcw,
+  StopCircle,
 } from 'lucide-react';
 import { OutputTask, ProcessingJob } from '../types';
 import { formatTime, OUTPUT_META } from '../lib/format';
+import { SHARED_PIPELINE_STAGES } from '../lib/pipelines';
 import { StatusIndicator } from './StatusIndicator';
 
 interface JobDetailViewProps {
@@ -15,6 +18,7 @@ interface JobDetailViewProps {
   onBack: () => void;
   onOpenResults: (jobId: string, initialTab?: OutputType) => void;
   onRetryOutput: (jobId: string, outputId: string) => void;
+  onCancelJob: (jobId: string) => void;
 }
 
 type OutputType = OutputTask['outputType'];
@@ -24,8 +28,10 @@ export function JobDetailView({
   onBack,
   onOpenResults,
   onRetryOutput,
+  onCancelJob,
 }: JobDetailViewProps) {
   const [expandedSteps, setExpandedSteps] = useState<Record<string, boolean>>({});
+  const [showPrepSteps, setShowPrepSteps] = useState(false);
   const readyCount = job.outputs.filter((o) => o.status === 'completed').length;
   const isActive =
     job.status === 'pending' ||
@@ -58,19 +64,30 @@ export function JobDetailView({
           </p>
         </div>
 
-        {readyCount > 0 && (
-          <button
-            onClick={() => onOpenResults(job.id)}
-            className="inline-flex items-center justify-center gap-2 px-5 py-3 text-sm font-semibold text-white bg-[#C93326] hover:bg-[#AD281C] active:scale-[0.98] rounded-xl transition-all whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <span>Open Results</span>
-            <ArrowRight className="w-4 h-4" />
-          </button>
-        )}
+        <div className="flex items-center gap-2.5 shrink-0">
+          {isActive && (
+            <button
+              onClick={() => onCancelJob(job.id)}
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-semibold text-[#555D66] hover:text-[#B91C1C] border border-[#E5E5E2] bg-white rounded-xl transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <StopCircle className="w-4 h-4" />
+              <span>Stop</span>
+            </button>
+          )}
+          {readyCount > 0 && (
+            <button
+              onClick={() => onOpenResults(job.id)}
+              className="inline-flex items-center justify-center gap-2 px-5 py-3 text-sm font-semibold text-white bg-[#C93326] hover:bg-[#AD281C] active:scale-[0.98] rounded-xl transition-all whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <span>Open Results</span>
+              <ArrowRight className="w-4 h-4" />
+            </button>
+          )}
+        </div>
       </div>
 
-      {/* Friendly overall progress bar */}
-      <section className="rounded-2xl border border-[#E5E5E2] bg-white p-6 space-y-3">
+      {/* Friendly overall progress bar + optional shared prep steps */}
+      <section className="rounded-2xl border border-[#E5E5E2] bg-white p-6 space-y-4">
         <div className="flex items-center justify-between text-sm">
           <span className="font-medium text-[#14171A]">
             {isActive
@@ -79,6 +96,8 @@ export function JobDetailView({
               ? 'Most of your items are ready. One needs a quick retry.'
               : job.status === 'completed'
               ? 'Everything you asked for is ready!'
+              : job.status === 'cancelled'
+              ? 'Stopped. Any finished items below remain safe to open.'
               : 'Something went wrong. Please try again.'}
           </span>
           <span className="font-mono font-semibold text-[#14171A] tabular-nums ml-4 shrink-0">
@@ -89,7 +108,7 @@ export function JobDetailView({
         <div className="h-2.5 bg-[#EFEFEB] rounded-full overflow-hidden">
           <div
             className={`h-full transition-all duration-300 relative overflow-hidden ${
-              job.status === 'failed'
+              job.status === 'failed' || job.status === 'cancelled'
                 ? 'bg-[#B91C1C]'
                 : job.status === 'partially_completed'
                 ? 'bg-[#B45309]'
@@ -102,6 +121,48 @@ export function JobDetailView({
             {isActive && <div className="absolute inset-0 w-1/2 bg-white/30 animate-shimmer" />}
           </div>
         </div>
+
+        <div className="pt-2 border-t border-[#F0F0ED] flex flex-wrap items-center justify-between gap-3">
+          <button
+            onClick={() => setShowPrepSteps((s) => !s)}
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#555D66] hover:text-[#14171A] cursor-pointer"
+          >
+            <span>Preparation steps (5)</span>
+            {showPrepSteps ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+          </button>
+
+          <span className="inline-flex items-center gap-1.5 text-xs text-[#555D66]">
+            <Lock className="w-3.5 h-3.5" />
+            <span>Links stay private to your account</span>
+          </span>
+        </div>
+
+        {showPrepSteps && (
+          <div className="grid grid-cols-1 sm:grid-cols-5 gap-2.5 pt-2 animate-fade-in">
+            {SHARED_PIPELINE_STAGES.map((stage) => {
+              const stageStatus =
+                job.stageIndex > stage.index || job.status === 'completed' || job.status === 'partially_completed'
+                  ? 'completed'
+                  : job.stageIndex === stage.index && isActive
+                  ? 'processing'
+                  : 'waiting';
+              return (
+                <div
+                  key={stage.key}
+                  className="rounded-lg bg-[#FAFAF8] border border-[#EFEFEB] p-3 space-y-1"
+                >
+                  <div className="text-[11px] font-medium text-[#555D66] tabular-nums">
+                    Step {stage.index}
+                  </div>
+                  <div className="text-xs font-semibold text-[#14171A]">
+                    {stage.label}
+                  </div>
+                  <StatusIndicator status={stageStatus} />
+                </div>
+              );
+            })}
+          </div>
+        )}
       </section>
 
       {/* Clean checklist of requested items */}

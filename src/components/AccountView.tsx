@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { AudioTone, PdfDomain, UserProfile } from '../types';
-import { AUDIO_TONE_META, PDF_DOMAIN_META } from '../lib/format';
+import { AUDIO_TONE_META, formatBytes, PDF_DOMAIN_META } from '../lib/format';
 
 interface AccountViewProps {
   user: UserProfile;
@@ -28,6 +28,15 @@ export function AccountView({
   const [retentionDays, setRetentionDays] = useState(user.retentionDays);
   const [saved, setSaved] = useState(false);
 
+  const minutesPct = Math.min(
+    100,
+    Math.round((user.monthlyMinutesUsed / Math.max(1, user.monthlyMinutesLimit)) * 100)
+  );
+  const storagePct = Math.min(
+    100,
+    Math.round((user.storageBytesUsed / Math.max(1, user.storageBytesLimit)) * 100)
+  );
+
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
     onUpdatePreferences({
@@ -48,21 +57,69 @@ export function AccountView({
             Settings
           </h1>
           <p className="text-base text-[#555D66] mt-1">
-            Update your name and default summary preferences.
+            Check your usage, plan details, and default summary style.
           </p>
         </div>
         <button
           onClick={onSignOut}
-          className="px-4 py-2 text-xs font-semibold text-[#555D66] hover:text-[#14171A] border border-[#E5E5E2] bg-white rounded-lg cursor-pointer"
+          className="px-4 py-2 text-xs font-semibold text-[#555D66] hover:text-[#14171A] border border-[#E5E5E2] bg-white rounded-lg whitespace-nowrap cursor-pointer"
         >
           Sign Out
         </button>
       </div>
 
+      {/* Plain-English Monthly Usage */}
+      <section className="rounded-2xl border border-[#E5E5E2] bg-white p-6 space-y-5">
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="font-display text-lg font-bold text-[#14171A]">
+            Your Monthly Usage
+          </h2>
+          <span className="text-xs font-semibold text-[#C93326] capitalize">
+            {user.plan} plan
+          </span>
+        </div>
+
+        <div className="space-y-4">
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-medium text-[#374151]">Video time used this month</span>
+              <span className="font-mono text-[#14171A] tabular-nums">
+                {user.monthlyMinutesUsed} of {user.monthlyMinutesLimit} min
+              </span>
+            </div>
+            <div className="h-2 bg-[#EFEFEB] rounded-full overflow-hidden">
+              <div
+                className="h-full bg-[#C93326] transition-all duration-300"
+                style={{ width: `${minutesPct}%` }}
+              />
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-medium text-[#374151]">Saved storage</span>
+              <span className="font-mono text-[#14171A] tabular-nums">
+                {formatBytes(user.storageBytesUsed)} of {formatBytes(user.storageBytesLimit)}
+              </span>
+            </div>
+            <div className="h-2 bg-[#EFEFEB] rounded-full overflow-hidden">
+              <div
+                className="h-full bg-[#14171A] transition-all duration-300"
+                style={{ width: `${storagePct}%` }}
+              />
+            </div>
+          </div>
+        </div>
+      </section>
+
       <form
         onSubmit={handleSave}
         className="rounded-2xl border border-[#E5E5E2] bg-white p-6 space-y-5"
       >
+        <h2 className="font-display text-lg font-bold text-[#14171A]">
+          Profile & Defaults
+        </h2>
+
         <div>
           <label className="block text-xs font-semibold text-[#555D66] mb-1.5">
             Your name
@@ -151,6 +208,46 @@ export function AccountView({
           </button>
         </div>
       </form>
+
+      {/* Simple Free vs Pro Comparison */}
+      <section className="rounded-2xl border border-[#E5E5E2] bg-white p-6 space-y-4">
+        <h2 className="font-display text-lg font-bold text-[#14171A]">
+          Plans at a glance
+        </h2>
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm text-left border-collapse">
+            <thead>
+              <tr className="border-b border-[#E5E5E2] text-xs text-[#555D66]">
+                <th className="py-2.5 pr-4 font-semibold">Included</th>
+                <th className="py-2.5 px-4 font-semibold">Free</th>
+                <th className="py-2.5 pl-4 font-semibold text-[#C93326]">Pro</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#F0F0ED] text-[#374151]">
+              <tr>
+                <td className="py-3 pr-4">Time per month</td>
+                <td className="py-3 px-4 tabular-nums">120 min</td>
+                <td className="py-3 pl-4 font-semibold text-[#14171A] tabular-nums">1,000 min</td>
+              </tr>
+              <tr>
+                <td className="py-3 pr-4">Videos at once</td>
+                <td className="py-3 px-4 tabular-nums">2</td>
+                <td className="py-3 pl-4 font-semibold text-[#14171A] tabular-nums">6</td>
+              </tr>
+              <tr>
+                <td className="py-3 pr-4">Storage space</td>
+                <td className="py-3 px-4 tabular-nums">5 GB</td>
+                <td className="py-3 pl-4 font-semibold text-[#14171A] tabular-nums">50 GB</td>
+              </tr>
+              <tr>
+                <td className="py-3 pr-4">Saved for</td>
+                <td className="py-3 px-4">30 days</td>
+                <td className="py-3 pl-4 font-semibold text-[#14171A]">Up to 1 year</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
 
       <div className="text-center text-xs text-[#555D66]">
         <button

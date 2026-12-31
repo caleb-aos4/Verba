@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
+  HelpCircle,
   History,
   LayoutDashboard,
   Menu,
@@ -36,6 +37,7 @@ import { HistoryView } from './components/HistoryView';
 import { JobDetailView } from './components/JobDetailView';
 import { ResultsView } from './components/ResultsView';
 import { AccountView } from './components/AccountView';
+import { InfoPageType, InfoView } from './components/InfoView';
 
 const STORAGE_KEY_JOBS = 'verba_jobs_v1';
 const STORAGE_KEY_USER = 'verba_user_v1';
@@ -71,6 +73,7 @@ export default function App() {
   const [resultsInitialTab, setResultsInitialTab] = useState<OutputType | undefined>(
     undefined
   );
+  const [infoReturnToLanding, setInfoReturnToLanding] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   // Persist to localStorage
@@ -338,6 +341,32 @@ export default function App() {
     return { ok: true };
   };
 
+  const handleCancelJob = (jobId: string) => {
+    const nowIso = new Date().toISOString();
+    setJobs((prev) =>
+      prev.map((job) => {
+        if (job.id !== jobId) return job;
+        return {
+          ...job,
+          status: 'cancelled',
+          stage: 'cancelled',
+          updatedAt: nowIso,
+          outputs: job.outputs.map((out) =>
+            out.status === 'waiting' || out.status === 'processing'
+              ? { ...out, status: 'failed', errorMessage: 'Stopped by user.', updatedAt: nowIso }
+              : out
+          ),
+        };
+      })
+    );
+  };
+
+  const handleClearChat = (jobId: string) => {
+    setJobs((prev) =>
+      prev.map((j) => (j.id === jobId ? { ...j, chatHistory: [] } : j))
+    );
+  };
+
   const handleAskQuestion = (jobId: string, question: string) => {
     const target = jobs.find((j) => j.id === jobId);
     if (!target) return;
@@ -372,6 +401,10 @@ export default function App() {
           setAuthMode(mode);
           setView('auth');
         }}
+        onOpenInfo={(page) => {
+          setInfoReturnToLanding(true);
+          setView(page);
+        }}
       />
     );
   }
@@ -386,6 +419,20 @@ export default function App() {
     );
   }
 
+  if (
+    (view === 'help' || view === 'privacy' || view === 'terms') &&
+    infoReturnToLanding
+  ) {
+    return (
+      <InfoView
+        page={view as InfoPageType}
+        standalone
+        onChangePage={(page) => setView(page)}
+        onBack={() => setView('landing')}
+      />
+    );
+  }
+
   const navItems: Array<{
     id: AppView;
     label: string;
@@ -395,6 +442,7 @@ export default function App() {
     { id: 'submit', label: 'Summarize Video', icon: Upload },
     { id: 'jobs', label: 'My Videos', icon: History },
     { id: 'account', label: 'Settings', icon: Settings },
+    { id: 'help', label: 'Help & Guide', icon: HelpCircle },
   ];
 
   const breadcrumbLabel =
@@ -408,6 +456,12 @@ export default function App() {
       ? activeJob?.title || 'Progress'
       : view === 'job_results'
       ? activeJob?.title || 'Results'
+      : view === 'help'
+      ? 'Help & Guide'
+      : view === 'privacy'
+      ? 'Privacy'
+      : view === 'terms'
+      ? 'Terms'
       : 'Settings';
 
   return (
@@ -434,6 +488,7 @@ export default function App() {
                 key={item.id}
                 onClick={() => {
                   if (item.id === 'submit') setSubmitPreselect(undefined);
+                  if (item.id === 'help') setInfoReturnToLanding(false);
                   setView(item.id);
                 }}
                 className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-semibold transition-all whitespace-nowrap cursor-pointer ${
@@ -486,6 +541,7 @@ export default function App() {
                     key={item.id}
                     onClick={() => {
                       if (item.id === 'submit') setSubmitPreselect(undefined);
+                      if (item.id === 'help') setInfoReturnToLanding(false);
                       setView(item.id);
                       setMobileMenuOpen(false);
                     }}
@@ -591,6 +647,7 @@ export default function App() {
                 setView('job_results');
               }}
               onRetryOutput={handleRetryOutput}
+              onCancelJob={handleCancelJob}
             />
           )}
 
@@ -600,6 +657,7 @@ export default function App() {
               initialTab={resultsInitialTab}
               onBack={() => setView('job_detail')}
               onAskQuestion={handleAskQuestion}
+              onClearChat={handleClearChat}
             />
           )}
 
@@ -619,6 +677,14 @@ export default function App() {
                 setIsAuthenticated(false);
                 setView('landing');
               }}
+            />
+          )}
+
+          {(view === 'help' || view === 'privacy' || view === 'terms') && (
+            <InfoView
+              page={view as InfoPageType}
+              onChangePage={(page) => setView(page)}
+              onBack={() => setView('dashboard')}
             />
           )}
         </main>

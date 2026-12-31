@@ -1,6 +1,8 @@
+import { useState } from 'react';
 import {
   ArrowRight,
   AudioLines,
+  ChevronDown,
   Clapperboard,
   FileText,
   Film,
@@ -8,20 +10,44 @@ import {
   Upload,
 } from 'lucide-react';
 import { OutputType } from '../types';
+import { InfoPageType } from './InfoView';
 
 interface LandingViewProps {
   onOpenStudio: () => void;
   onStartWithTool: (tool: OutputType) => void;
   onOpenAuth: (mode: 'login' | 'register') => void;
+  onOpenInfo: (page: InfoPageType) => void;
   isAuthenticated: boolean;
 }
+
+const FAQ_ITEMS = [
+  {
+    q: 'Can I close the tab while my video is being summarized?',
+    a: 'Yes. Everything keeps running in the background and saves to My Videos so you can come back anytime.',
+  },
+  {
+    q: 'What videos and links can I use?',
+    a: 'Upload MP4, MOV, WebM, or MKV files up to 2 GB, or paste links from YouTube, Vimeo, or Loom.',
+  },
+  {
+    q: 'Will it make up facts that weren’t in my video?',
+    a: 'No. Every summary, PDF guide, audio recap, and Q&A answer pulls strictly from the speaker’s actual words with timestamps you can check.',
+  },
+  {
+    q: 'What happens if one item fails to finish?',
+    a: 'Your other finished items stay completely safe and ready to open. Just click Try Again on the one that stopped.',
+  },
+];
 
 export function LandingView({
   onOpenStudio,
   onStartWithTool,
   onOpenAuth,
+  onOpenInfo,
   isAuthenticated,
 }: LandingViewProps) {
+  const [openFaq, setOpenFaq] = useState<number | null>(0);
+
   const tools: Array<{
     type: OutputType;
     title: string;
@@ -78,6 +104,9 @@ export function LandingView({
             </a>
             <a href="#how" className="hover:text-[#14171A] transition-colors whitespace-nowrap shrink-0">
               How It Works
+            </a>
+            <a href="#faq" className="hover:text-[#14171A] transition-colors whitespace-nowrap shrink-0">
+              Questions
             </a>
             <button
               onClick={onOpenStudio}
@@ -219,12 +248,132 @@ export function LandingView({
             </div>
           </div>
         </section>
+
+        {/* How PDF & Audio Guides Stay Accurate */}
+        <section className="border-t border-[#E5E5E2] bg-[#F6F6F5] py-20">
+          <div className="max-w-[1160px] mx-auto px-6">
+            <div className="max-w-2xl mx-auto text-center mb-12">
+              <h2 className="font-display text-2xl lg:text-3xl font-bold text-[#14171A]">
+                Built for clear notes and natural audio
+              </h2>
+              <p className="text-base text-[#555D66] mt-3 leading-relaxed">
+                Your PDF guide and audio recap each follow their own careful 8-step process so nothing feels stiff or made up.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              <div className="rounded-2xl border border-[#E5E5E2] bg-white p-7 space-y-4">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-[#FFF5F3] text-[#C93326] flex items-center justify-center">
+                    <FileText className="w-5 h-5" />
+                  </div>
+                  <h3 className="font-display text-xl font-bold text-[#14171A]">
+                    PDF Study Guide
+                  </h3>
+                </div>
+                <p className="text-sm text-[#555D66] leading-relaxed">
+                  Automatically matches the style of the video—lecture notes, step-by-step guide, executive brief, or simple outline—keeps the clearest slide screenshots, and removes repeated chatter.
+                </p>
+                <div className="grid grid-cols-2 gap-2 pt-2 text-xs text-[#374151]">
+                  <span>1. Picks best layout</span>
+                  <span>5. Grabs clear slides</span>
+                  <span>2. Skips repeats</span>
+                  <span>6. Formats A4 pages</span>
+                  <span>3. Plans chapters</span>
+                  <span>7. Builds PDF file</span>
+                  <span>4. Writes clean notes</span>
+                  <span>8. Checks every page</span>
+                </div>
+              </div>
+
+              <div className="rounded-2xl border border-[#E5E5E2] bg-white p-7 space-y-4">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-[#FFF5F3] text-[#C93326] flex items-center justify-center">
+                    <AudioLines className="w-5 h-5" />
+                  </div>
+                  <h3 className="font-display text-xl font-bold text-[#14171A]">
+                    Audio Summary
+                  </h3>
+                </div>
+                <p className="text-sm text-[#555D66] leading-relaxed">
+                  Written specifically for your ears, not copied from bullet points. It keeps helpful examples, adds natural breathing pauses, and evens out volume for comfortable listening.
+                </p>
+                <div className="grid grid-cols-2 gap-2 pt-2 text-xs text-[#374151]">
+                  <span>1. Sets voice style</span>
+                  <span>5. Adds natural pauses</span>
+                  <span>2. Keeps key examples</span>
+                  <span>6. Records narration</span>
+                  <span>3. Plans the story</span>
+                  <span>7. Balances volume</span>
+                  <span>4. Writes spoken script</span>
+                  <span>8. Checks sound quality</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* Simple FAQ */}
+        <section id="faq" className="bg-white border-t border-[#E5E5E2] py-20">
+          <div className="max-w-3xl mx-auto px-6">
+            <h2 className="font-display text-2xl lg:text-3xl font-bold text-[#14171A] text-center mb-10">
+              Common questions
+            </h2>
+            <div className="divide-y divide-[#E5E5E2] border-y border-[#E5E5E2]">
+              {FAQ_ITEMS.map((item, idx) => {
+                const isOpen = openFaq === idx;
+                return (
+                  <div key={item.q}>
+                    <button
+                      onClick={() => setOpenFaq(isOpen ? null : idx)}
+                      aria-expanded={isOpen}
+                      className="w-full py-5 flex items-center justify-between gap-4 text-left cursor-pointer"
+                    >
+                      <span className="font-display text-base font-bold text-[#14171A]">
+                        {item.q}
+                      </span>
+                      <ChevronDown
+                        className={`w-4 h-4 text-[#555D66] shrink-0 transition-transform duration-200 ${
+                          isOpen ? 'rotate-180' : ''
+                        }`}
+                      />
+                    </button>
+                    {isOpen && (
+                      <p className="pb-5 text-sm text-[#555D66] leading-relaxed animate-fade-in">
+                        {item.a}
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </section>
       </main>
 
       <footer className="border-t border-[#E5E5E2] bg-[#F6F6F5]">
         <div className="max-w-[1160px] mx-auto px-6 py-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-[#555D66]">
           <div className="font-display font-bold text-sm text-[#14171A]">Verba</div>
-          <div>Simple video summaries, PDF guides, and audio recaps</div>
+          <div className="flex items-center gap-5">
+            <button
+              onClick={() => onOpenInfo('help')}
+              className="hover:text-[#14171A] transition-colors cursor-pointer"
+            >
+              Help
+            </button>
+            <button
+              onClick={() => onOpenInfo('privacy')}
+              className="hover:text-[#14171A] transition-colors cursor-pointer"
+            >
+              Privacy
+            </button>
+            <button
+              onClick={() => onOpenInfo('terms')}
+              className="hover:text-[#14171A] transition-colors cursor-pointer"
+            >
+              Terms
+            </button>
+          </div>
           <button
             onClick={() => onOpenAuth('register')}
             className="font-medium text-[#14171A] hover:text-[#C93326] transition-colors cursor-pointer"

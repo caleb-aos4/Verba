@@ -2,12 +2,15 @@ import React, { useRef, useState } from 'react';
 import {
   AudioLines,
   Check,
+  CheckCircle2,
   Clapperboard,
+  Clock,
   FileText,
   Film,
   Link2,
   MessageSquareText,
   UploadCloud,
+  X,
 } from 'lucide-react';
 import { AudioTone, OutputType, PdfDomain } from '../types';
 import {
@@ -60,6 +63,8 @@ const SUPPORTED_DOMAINS = [
   'loom.com',
 ];
 
+const MAX_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024;
+
 export function SubmitView({
   initialOutput,
   defaultAudioTone,
@@ -90,6 +95,10 @@ export function SubmitView({
     setError('');
     if (!file.type.startsWith('video/')) {
       setError('Please pick a video file (like MP4 or MOV).');
+      return;
+    }
+    if (file.size > MAX_UPLOAD_BYTES) {
+      setError('This file is over 2 GB. Please choose a smaller video.');
       return;
     }
     const derivedTitle = file.name
@@ -282,10 +291,11 @@ export function SubmitView({
                 <UploadCloud className="w-6 h-6" />
               </div>
               {selectedFile ? (
-                <div>
+                <div className="space-y-1.5">
                   <p className="text-base font-semibold text-[#14171A]">{selectedFile.name}</p>
-                  <p className="text-xs text-[#15803D] font-medium mt-1 tabular-nums">
-                    Ready to go · {formatTime(selectedFile.durationSecs)} · {formatBytes(selectedFile.size)}
+                  <p className="inline-flex items-center gap-1.5 text-xs text-[#15803D] font-medium tabular-nums">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>File checked and ready · {formatTime(selectedFile.durationSecs)} · {formatBytes(selectedFile.size)}</span>
                   </p>
                 </div>
               ) : (
@@ -294,13 +304,27 @@ export function SubmitView({
                     Drop your video here, or click to pick one
                   </p>
                   <p className="text-sm text-[#555D66] mt-1">
-                    Works with MP4, MOV, WebM, and MKV files
+                    Works with MP4, MOV, WebM, and MKV files · Up to 2 GB
                   </p>
                 </div>
               )}
             </div>
 
-            {!selectedFile && (
+            {selectedFile ? (
+              <div className="mt-3 flex items-center justify-end">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedFile(null);
+                    if (fileInputRef.current) fileInputRef.current.value = '';
+                  }}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-[#555D66] hover:text-[#B91C1C] cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  <span>Remove and pick a different file</span>
+                </button>
+              </div>
+            ) : (
               <div className="mt-3 flex items-center justify-center sm:justify-end gap-2 text-xs text-[#555D66]">
                 <span>Just testing it out?</span>
                 <button
@@ -459,8 +483,16 @@ export function SubmitView({
       )}
 
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pt-2">
-        <div className="text-sm text-[#555D66]">
-          {selectedOutputs.length} item{selectedOutputs.length === 1 ? '' : 's'} picked
+        <div className="space-y-0.5">
+          <div className="text-sm font-medium text-[#14171A]">
+            {selectedOutputs.length} item{selectedOutputs.length === 1 ? '' : 's'} picked
+          </div>
+          <div className="inline-flex items-center gap-1.5 text-xs text-[#555D66]">
+            <Clock className="w-3.5 h-3.5" />
+            <span>
+              Estimated wait: ~{Math.max(1, Math.round(selectedOutputs.length * 0.8 + (selectedFile ? selectedFile.durationSecs / 900 : 1)))} min
+            </span>
+          </div>
         </div>
         <button
           type="submit"
