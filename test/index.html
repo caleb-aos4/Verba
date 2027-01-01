@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Verba · Video Summary</title><link rel="stylesheet" href="style.css"></head>
+<body><main class="wrap">
+<header><a class="logo" href="#">verba<span>.</span></a><div><span id="mode" class="pill">Demo mode</span><button id="settingsToggle" class="link">Connection settings</button></div></header>
+<section class="hero"><small>LESS WATCHING. MORE UNDERSTANDING.</small><h1>Make the important<br><em>moments stand out.</em></h1><p>Turn a video into one clear, focused summary.</p></section>
+<section class="panel">
+<div class="heading"><b>01</b><div><h2>Add your video</h2><p>Upload a video or paste a supported link.</p></div></div>
+<nav><button id="uploadTab" class="tab active">Upload a file</button><button id="linkTab" class="tab">Paste a link</button></nav>
+<div id="uploadPane"><label id="drop" class="drop" for="file"><strong>＋</strong><b>Drop your video here</b><span>or browse files</span><small>Video formats supported by the server</small></label><input id="file" type="file" accept="video/*" hidden></div>
+<div id="linkPane" class="hidden"><label for="url">Video URL</label><input id="url" type="url" placeholder="https://…"><button id="inspect" class="secondary">Inspect link</button><p class="hint">Only platforms allowed by the backend can be processed.</p></div>
+<div id="source" class="source hidden"><b>▶</b><div><strong id="sourceName"></strong><small id="sourceMeta"></small></div><button id="clear" class="link">Remove</button></div>
+<div class="heading second"><b>02</b><div><h2>Choose your summary</h2><p>Only one output can be generated per video.</p></div></div>
+<div id="notice" class="notice">Add a video to check its duration and unlock the available summaries.</div>
+<div class="choices">
+<button id="short" class="choice" disabled><small>01 / QUICK</small><strong>1-minute video</strong><span>A sharp recap of the most important moments.</span><b>Maximum 58 seconds</b></button>
+<button id="long" class="choice" disabled><small>02 / DETAILED</small><strong>5-minute video</strong><span>A fuller recap that preserves the main ideas in order.</span><b>Maximum 4 minutes 55 seconds</b></button>
+</div>
+<div class="submit"><div><strong id="selection">No summary selected</strong><small id="selectionHelp">Choose one available summary to continue.</small></div><button id="generate" disabled>Generate summary →</button></div><p id="error" class="error hidden"></p>
+</section>
+<section id="result" class="panel hidden"><div class="heading"><b>03</b><div><h2 id="resultTitle">Your summary</h2><p id="resultSub">Processing status</p></div></div><div class="track"><div id="bar"></div></div><div class="progress"><span id="stage">Waiting</span><b id="pct">0%</b></div><video id="player" controls playsinline class="hidden"></video><a id="download" class="hidden" target="_blank" rel="noopener">Open or download summary ↗</a><p id="resultError" class="error hidden"></p><button id="again" class="secondary hidden">Create another summary</button></section>
+<section id="settings" class="panel hidden"><h2>Backend connection</h2><p class="hint">Enter the deployed API URL and a valid Supabase JWT access token for real processing.</p><label>API base URL<input id="api" placeholder="https://your-api.example.com"></label><label>Access token<input id="token" type="password" autocomplete="off"></label><button id="save">Save connection</button><small>Credentials remain in this browser tab only.</small></section>
+<footer>VERBA · VIDEO SUMMARY TEST <span>One source. One focused summary.</span></footer></main><script src="app.js"></script></body></html>
